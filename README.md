@@ -84,6 +84,28 @@ python scripts/audit_sample.py create --stage stage4_rerank    # then fill in th
 Read the "Run integrity" table in `eval/results/REPORT.md` before trusting any number. A harder companion benchmark is `data/gold/gold_questions_blind.csv` (run it with `--gold data/gold/gold_questions_blind.csv --tag blind`).
 Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make lint`, `make validate-gold`.
 
+## Live Deployment (AWS EC2)
+
+- **Streamlit UI:** `http://13.239.137.215:8501` *(live when the EC2 demo instance is running)*
+- **FastAPI Docs:** `http://13.239.137.215:8000/docs`
+- **Active stage:** `stage6_ocr_tables` (hybrid dense + BM25 search, cross-encoder reranking, structure-aware chunking, Tesseract OCR, and PyMuPDF table parsing)
+- **Demo logins (password `demo-password`):**
+  - `alice` (`policyholder`) — sees customer policies & uploaded PDFs; blocked from internal agent guides
+  - `bob` (`agent`) — sees customer policies + `AGENT_GUIDE_FAKE`
+  - `carol` (`admin`) — full document access + **🛠️ Admin Panel** (corpus reindex & document deletion)
+
+### Deploy your own copy on AWS EC2
+
+1. Launch an **Ubuntu 24.04 LTS** **`t3.medium`** (2 vCPU, 4 GB RAM, 30 GB gp3) EC2 instance with inbound ports **`22`** and **`8501`** (or **`80`/`443`** with Nginx).
+2. Connect via SSH / EC2 Instance Connect and run:
+   ```bash
+   git clone https://github.com/thimmareddygt7/RAG_BASE_INSURANCE.git
+   cd RAG_BASE_INSURANCE
+   export GROQ_API_KEY="your_groq_api_key"
+   bash deploy/ec2_setup.sh
+   ```
+See [`docs/aws_ec2_deploy.md`](docs/aws_ec2_deploy.md) for the full AWS Console walkthrough, Nginx reverse proxy ([`deploy/nginx.conf`](deploy/nginx.conf)), and HTTPS instructions.
+
 ## API
 
 | Endpoint | Who | Purpose |
@@ -92,7 +114,9 @@ Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make l
 | `POST /auth/login` | anyone | Returns a signed token (demo users: alice, bob, carol) |
 | `GET /documents` | signed in | Documents visible to your group |
 | `POST /ask` | signed in | Answer with citations and sources |
-| `POST /admin/reindex` | admin | Incremental reindex |
+| `POST /upload` | signed in | Upload a PDF (up to 50 MB) and index it into Qdrant |
+| `POST /admin/reindex` | admin | Incremental reindex of the official corpus (`sources.csv`) |
+| `DELETE /admin/documents/{doc_id}` | admin | Delete a document and its chunks from Qdrant |
 
 ## Repository layout
 
@@ -101,10 +125,11 @@ app/        config, auth, API, pipeline, ingest/, search/, store/, answer/
 eval/       metrics, judge, runner, report, calibration, permission tests, stages.yaml
 scripts/    generate_sample_pdfs, check_gold_evidence, build_blind_gold, audit_sample, run_eval_all,
             validate_gold, download, sync_index, demo_offline, make_demo_users
+deploy/     EC2 Docker setup script (ec2_setup.sh) and Nginx reverse proxy config (nginx.conf)
 data/       gold/ (questions, blind questions, sources, permission tests), synthetic/ (offline demo)
-docs/       architecture, evaluation plan, data rules, decisions, results, runbook, demo script
+docs/       architecture, evaluation plan, data rules, decisions, results, runbook, demo script, AWS guide
 tests/      unit tests 
-ui/         Streamlit app
+ui/         Streamlit app (Q&A, PDF upload, and Admin Panel tabs)
 ```
 
 ## Data and legal
