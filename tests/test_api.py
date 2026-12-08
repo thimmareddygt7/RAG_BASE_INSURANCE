@@ -117,6 +117,30 @@ class Api(unittest.TestCase):
         self.assertFalse(answer_data["refused"])
         self.assertIn("25000", answer_data["answer"])
 
+        # Clean up uploaded doc as admin and verify delete endpoint rules
+        self.assertEqual(
+            self.client.delete(f"/admin/documents/{data['doc_id']}",
+                               headers=self.token("bob")).status_code,
+            403,
+        )
+        del_res = self.client.delete(f"/admin/documents/{data['doc_id']}",
+                                     headers=self.token("carol"))
+        self.assertEqual(del_res.status_code, 200, del_res.text)
+        self.assertGreater(del_res.json()["chunks_deleted"], 0)
+        docs_after = [d["doc_id"] for d in
+                      self.client.get("/documents", headers=self.token("carol")).json()]
+        self.assertNotIn(data["doc_id"], docs_after)
+        self.assertEqual(
+            self.client.delete(f"/admin/documents/{data['doc_id']}",
+                               headers=self.token("carol")).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete("/admin/documents/bad..id",
+                               headers=self.token("carol")).status_code,
+            400,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

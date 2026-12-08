@@ -35,7 +35,7 @@ COPY config.yaml .
 
 # Run as a non-root user.
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p data/raw data/gold data/synthetic data/vectorstore "$HF_HOME" \
+    && mkdir -p data/raw data/uploads data/gold data/synthetic data/vectorstore "$HF_HOME" \
     && chown -R appuser:appuser /app
 USER appuser
 

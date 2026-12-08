@@ -37,15 +37,16 @@ with st.sidebar:
             st.error(f"Login failed: {exc}")
 
     auth = st.session_state.get("auth")
+    sidebar_docs = []
     if auth:
         st.success(f"Signed in as **{auth['display_name']}** (`{auth['group']}`)")
         headers = {"Authorization": f"Bearer {auth['access_token']}"}
         try:
             docs_resp = httpx.get(f"{API_URL}/documents", headers=headers, timeout=30)
             if docs_resp.status_code == 200:
-                docs = docs_resp.json()
-                st.subheader(f"📚 Documents ({len(docs)})")
-                for d in docs:
+                sidebar_docs = docs_resp.json()
+                st.subheader(f"📚 Documents ({len(sidebar_docs)})")
+                for d in sidebar_docs:
                     is_upload = d["doc_id"].startswith("UPLOAD_")
                     icon = "📄" if is_upload else "📋"
                     st.write(f"{icon} `{d['doc_id']}` ({d.get('version', 'v1')})")
@@ -61,8 +62,13 @@ if not auth:
     st.stop()
 
 headers = {"Authorization": f"Bearer {auth['access_token']}"}
+is_admin = auth.get("group") == "admin"
 
-tab_qa, tab_upload = st.tabs(["💬 Ask Questions", "📤 Upload Policy PDF"])
+if is_admin:
+    tab_qa, tab_upload, tab_admin = st.tabs(["💬 Ask Questions", "📤 Upload Policy PDF", "🛠️ Admin Panel"])
+else:
+    tab_qa, tab_upload = st.tabs(["💬 Ask Questions", "📤 Upload Policy PDF"])
+    tab_admin = None
 
 # =========================================================================
 # Tab 1: Ask Questions
@@ -159,3 +165,64 @@ with tab_upload:
                         st.error(f"Upload failed ({r.status_code}): {r.text}")
                 except Exception as exc:
                     st.error(f"Error connecting to server: {exc}")
+
+# =========================================================================
+# Tab 3: Admin Panel (carol only)
+# =========================================================================
+if tab_admin is not None:
+    with tab_admin:
+        st.subheader("🛠️ Admin Panel")
+        st.caption("Manage the indexed corpus in Qdrant (visible only to `admin` users).")
+
+        if "admin_notice" in st.session_state:
+            st.success(st.session_state.pop("admin_notice"))
+        if "reindex_report" in st.session_state:
+            st.json(st.session_state.pop("reindex_report"))
+
+        st.markdown("### 🔄 Reindex Official Corpus")
+        st.write(
+            "Scans `sources.csv` for added, modified, or removed documents and syncs Qdrant "
+            "incrementally without touching UI-uploaded PDFs."
+        )
+        if st.button("🔄 Reindex Corpus", type="primary"):
+            with st.spinner("Running incremental corpus sync..."):
+                try:
+                    r = httpx.post(f"{API_URL}/admin/reindex", headers=headers, timeout=180)
+                    if r.status_code == 200:
+                        st.session_state["admin_notice"] = "Corpus reindex complete."
+                        st.session_state["reindex_report"] = r.json()
+                        st.rerun()
+                    else:
+                        st.error(f"Reindex failed ({r.status_code}): {r.text}")
+                except Exception as exc:
+                    st.error(f"Connection error: {exc}")
+
+        st.divider()
+        st.markdown("### 🗑️ Manage Indexed Documents")
+        if not sidebar_docs:
+            st.info("No indexed documents found.")
+        else:
+            for d in sidebar_docs:
+                doc_id = d["doc_id"]
+                col_info, col_del = st.columns([4, 1])
+                with col_info:
+                    tag = "Uploaded PDF" if doc_id.startswith("UPLOAD_") else "Corpus Doc"
+                    st.markdown(
+                        f"**`{doc_id}`** ({tag}) — version `{d.get('version', 'v1')}`, "
+                        f"`{d.get('chunks', '?')}` chunks, latest=`{d.get('is_latest', True)}`"
+                    )
+                with col_del:
+                    if st.button("🗑️ Delete", key=f"del_{doc_id}", use_container_width=True):
+                        try:
+                            r = httpx.delete(
+                                f"{API_URL}/admin/documents/{doc_id}",
+                                headers=headers,
+                                timeout=60,
+                            )
+                            if r.status_code == 200:
+                                st.session_state["admin_notice"] = r.json()["message"]
+                                st.rerun()
+                            else:
+                                st.error(f"Delete failed ({r.status_code}): {r.text}")
+                        except Exception as exc:
+                            st.error(f"Connection error: {exc}")

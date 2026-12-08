@@ -24,15 +24,14 @@ from app.auth import (AuthError, User, authenticate, create_token, decode_token,
                       load_users)
 from app.config import ROOT, ConfigError, Settings, load_settings
 from app.dataset import get_dataset, sync_dataset
-from app.ingest.indexer import build_doc_chunks
+from app.ingest.indexer import _load_manifest, _save_manifest, build_doc_chunks
 from app.ingest.sources import SourceDoc
-from app.pipeline import RagPipeline, build_pipeline
+from app.pipeline import RagPipeline, build_pipeline, manifest_path
 
 log = logging.getLogger("insurance_rag")
 
 # Uploaded PDFs land here (persists across restarts, excluded from git)
 UPLOAD_DIR = ROOT / "data" / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 class HealthResponse(BaseModel):
@@ -95,6 +94,12 @@ class UploadResponse(BaseModel):
     message: str
 
 
+class DeleteDocResponse(BaseModel):
+    doc_id: str
+    chunks_deleted: int
+    message: str
+
+
 @dataclass
 class Runtime:
     settings: Settings
@@ -133,7 +138,7 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
     app = FastAPI(title=settings.get("app.name"), version=settings.get("app.version"),
                   description=f"RAG over health insurance policies. {disclaimer}")
     app.add_middleware(CORSMiddleware, allow_origins=settings.get("server.cors_origins", []),
-                       allow_methods=["GET", "POST"],
+                       allow_methods=["GET", "POST", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"])
     bearer = HTTPBearer(auto_error=False)
 
@@ -200,6 +205,7 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
         dest = UPLOAD_DIR / f"{doc_id}.pdf"
 
         # Save to disk
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         content = await file.read()
         dest.write_bytes(content)
         log.info("upload: saved %s (%d bytes) as %s", file.filename, len(content), dest)
@@ -251,6 +257,32 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
         report = sync_dataset(pipeline, settings, get_dataset(settings, runtime.dataset),
                               runtime.offline, runtime.manifest)
         return report.as_dict()
+
+    @app.delete("/admin/documents/{doc_id}", response_model=DeleteDocResponse, tags=["admin"])
+    def delete_document(doc_id: str, user: User = Depends(current_user)) -> DeleteDocResponse:
+        """Remove a document and its chunks from the vector store (admin only)."""
+        if user.group != "admin":
+            raise HTTPException(403, "Admin only")
+        if ".." in doc_id or not re.fullmatch(r"[A-Za-z0-9_.\-]+", doc_id):
+            raise HTTPException(400, "Invalid document ID")
+        pipeline = runtime.get_pipeline()
+        deleted = pipeline.store.delete_doc(doc_id)
+        if deleted == 0:
+            raise HTTPException(404, f"Document '{doc_id}' not found")
+        if doc_id.startswith("UPLOAD_"):
+            (UPLOAD_DIR / f"{doc_id}.pdf").unlink(missing_ok=True)
+        mpath = runtime.manifest or manifest_path(settings, runtime.offline)
+        if mpath.exists():
+            manifest = _load_manifest(mpath)
+            if doc_id in manifest:
+                del manifest[doc_id]
+                _save_manifest(mpath, manifest)
+        log.info("admin: deleted %s (%d chunks)", doc_id, deleted)
+        return DeleteDocResponse(
+            doc_id=doc_id,
+            chunks_deleted=deleted,
+            message=f"Deleted '{doc_id}' ({deleted} chunks).",
+        )
 
     return app
 
