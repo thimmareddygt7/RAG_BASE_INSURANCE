@@ -18,9 +18,10 @@ Ask plain-English questions about health insurance policy documents and get answ
   - **The cross-encoder reranker (`stage4_rerank`) fixed it:** On the 71-question Blind set, `hit@1` rose from **52.2% to 84.8%**, `MRR` rose from **0.679 to 0.913** (*p* < 0.001), correct answers rose from **60.9% to 91.3%**, and false refusals dropped from **32.4% to 2.7%** (Main set: **93.3%** accuracy, **98.9% hit@5**).
   - **Why OCR (`stage6_ocr_tables`) shows no overall accuracy gain:** The synthetic corpus has **only one scanned page** (`SPECIAL_RIDER_SCANNED`), so OCR cannot demonstrate a broad gain over Stage 4 on this dataset. Because Stages 5 and 6 did not beat Stage 4, **`stage4_rerank`** is deployed by default.
   - Full tables, 95% confidence intervals, McNemar tests, and failure modes are in [`docs/results.md`](docs/results.md), [`eval/results/REPORT.md`](eval/results/REPORT.md), and [`eval/results/REPORT_blind.md`](eval/results/REPORT_blind.md).
-- **Benchmark provenance & judge audit:**
-  - All 100 main and 71 blind gold rows ship as `status=drafted` in git (enforced by unit tests; `scripts/check_gold_evidence.py --write-verified --ocr` verifies page evidence against generated PDFs during evaluation runs).
-  - Judge vs review agreement on `stage4_rerank` is **20/20** (`100%`, 95% CI 84–100%, [`eval/audit/stage4_rerank_audit.md`](eval/audit/stage4_rerank_audit.md)); rows in [`eval/audit/stage4_rerank_audit.csv`](eval/audit/stage4_rerank_audit.csv) were checked interactively with AI assistance against `gold_answer` and `evidence_text`, with per-row notes recorded in the sheet.
+- **Corpus scale & retrieval caveat:** The benchmark corpus is small — **5 documents** total (4 customer-facing PDFs across **19 pages** + 1 Markdown agent guide), producing **19 chunks** (**18** customer-visible) at Stages 2–4, **53** at Stage 5, and **49** at Stage 6. Because `top_k = 5` fetches 5 of 18 customer chunks (~28% of the customer corpus) in Stages 2–4, high absolute `hit@5` (98.9%–100%) is expected; the informative metrics are **`hit@1`**, **`MRR`**, and relative deltas across stages.
+- **Benchmark provenance & judge audit (what is and is not verified independently):**
+  - All 100 main and 71 blind gold rows ship as `status=drafted` in git (enforced by unit tests). During evaluation, `scripts/check_gold_evidence.py --write-verified --ocr` verifies that each row's `evidence_text` appears on the named PDF page — it does **not** independently verify every `gold_answer`, which still requires a manual read-through of the PDFs.
+  - Judge agreement on `stage4_rerank` is **20/20** (`100%`, 95% CI 84–100%, [`eval/audit/stage4_rerank_audit.md`](eval/audit/stage4_rerank_audit.md)), checked interactively with AI assistance (not an independent blind human audit). Re-running `scripts/audit_sample.py` with independent human verdicts would strengthen this evidence.
 - **Synthetic corpus + scoped private uploads:** The shipped corpus (`AGENT_GUIDE_FAKE` + 4 generated PDFs) is fictional so no proprietary insurer data is in git. When uploads are enabled (disabled in read-only public demo mode), only `agent` and `admin` roles may upload PDFs, each upload is scoped strictly to the uploader's own group, and is labeled **unverified**.
 
 ## Try it in two minutes, no API key
@@ -96,7 +97,7 @@ Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make l
 
 ## Live Deployment (AWS EC2)
 
-- **Streamlit UI:** `http://13.239.137.215:8501` *(live when the EC2 demo instance is running; FastAPI runs internally over Docker networking and binds `127.0.0.1:8001` so it does not clash with port `8000`)*
+- **Streamlit UI:** `http://13.239.137.215:8501` *(live demo over plain HTTP on a bare IP while the EC2 instance runs — attach a domain + HTTPS via Nginx/Certbot before real use; FastAPI stays internal on `127.0.0.1` so it does not clash with port `8000`)*
 - **Deployed stage:** `stage4_rerank` (hybrid dense + BM25 search with RRF and cross-encoder reranking — highest measured accuracy on both main and blind benchmarks)
 - **Public read-only demo accounts (`PUBLIC_DEMO_READONLY=1`, password `demo-password`):**
   - `alice` (`policyholder`) — sees customer policies only; blocked from `AGENT_GUIDE_FAKE`
@@ -152,9 +153,9 @@ Only public documents are used and none are committed. `scripts/download.py` reb
 - Answer and judge use the same model, which can bias scoring. Audit a sample by hand (`scripts/audit_sample.py`) and report the agreement with its confidence interval.
 - The main gold set names the product and version in almost every question, so retrieval looks easy. The blind set removes those hints.
 - The refusal threshold is only fitted when the calibration split has at least 5 answerable and 5 unanswerable questions. Otherwise the model's own refusal is used.
-- The corpus is four generated documents (with only one scanned page, which is why the OCR stage cannot show a broad gain over Stage 4), so results say little about real multi-page insurer PDFs.
+- The corpus is 5 generated/synthetic documents (4 PDFs / 19 pages + 1 Markdown guide; **19 chunks** in Stages 2–4, **53** in Stage 5, **49** in Stage 6, and only **one scanned page**), so `hit@5` is easy on the small corpus and the OCR stage cannot show a broad gain over Stage 4.
 - Table extraction from PDFs depends on PyMuPDF and may fail on complex layouts. Test it on your documents first.
-- Demo accounts only (plus in-memory per-process rate limiting). A multi-worker production deployment needs a user database, distributed rate limiting (e.g. Redis) and audit logs.
+- Demo accounts only, plain HTTP on the bare-IP demo, and in-memory per-process rate limiting (resets on restart and treats a reverse proxy as a single client IP unless proxy headers are trusted). Real production use requires HTTPS, a user database, Redis-backed rate limiting, and audit logs.
 - Hosted model names can be retired. Recheck `config.yaml` before reruns.
 - English-language documents only.
 

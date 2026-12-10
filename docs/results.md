@@ -1,6 +1,10 @@
 # Results
 
-> **Status & Provenance:** All five evaluation stages were run with zero model drift (`openai/gpt-oss-20b` for both answer generation and the LLM judge; exact counts and CIs in `eval/results/REPORT.md` and `eval/results/REPORT_blind.md`). Note that the committed CSVs (`data/gold/gold_questions.csv` and `data/gold/gold_questions_blind.csv`) intentionally remain `status=drafted` in git (enforced by unit tests; `scripts/check_gold_evidence.py --write-verified --ocr` verifies page evidence at evaluation time).
+> **Status & Provenance:** All five evaluation stages were run with zero model drift (`openai/gpt-oss-20b` for both answer generation and the LLM judge; exact counts and CIs in `eval/results/REPORT.md` and `eval/results/REPORT_blind.md`).
+>
+> **Important caveats:**
+> - **Gold status:** Committed CSVs (`data/gold/gold_questions.csv` and `data/gold/gold_questions_blind.csv`) ship as `status=drafted` in git (enforced by unit tests). During evaluation runs, `scripts/check_gold_evidence.py --write-verified --ocr` verifies that each row's `evidence_text` matches text on the named PDF page — it does **not** prove every `gold_answer` is right; an independent human read-through of the 100 gold answers against the PDFs is still needed before treating the benchmark as frozen.
+> - **Corpus size:** The benchmark corpus has **5 documents** (4 customer-facing PDFs across **19 pages** + 1 Markdown `AGENT_GUIDE_FAKE` excluded from policyholder runs), producing **19 chunks** (**18** customer-visible) in Stages 2–4, **53** (**48** customer-visible) in Stage 5, and **49** (**44** customer-visible) in Stage 6. Because `top_k = 5` retrieves 5 of 18 customer chunks (~28% of the customer corpus) in Stages 2–4, high `hit@5` (98.9%–100%) is expected; the meaningful signals are `hit@1`, `MRR`, and relative stage deltas.
 
 ---
 
@@ -39,7 +43,7 @@
 
 ## Judge Audit
 
-Judge vs human agreement: **20/20** (100%, 95% CI 84-100%). The 20 stratified rows in `eval/audit/stage4_rerank_audit.csv` were checked interactively with AI assistance against each row's `gold_answer` and `evidence_text`, with per-row review notes recorded in the sheet.
+Judge vs review agreement: **20/20** (100%, 95% CI 84-100%). The 20 stratified rows in `eval/audit/stage4_rerank_audit.csv` were checked interactively with AI assistance against each row's `gold_answer` and `evidence_text`, with per-row review notes recorded in the sheet. Because AI assistance was involved, this is not an independent blind human audit; a manual pass by a human reviewer (`python scripts/audit_sample.py create --stage stage4_rerank`) is recommended for full independence.
 
 ```
 Audit sheet: eval/audit/stage4_rerank_audit.csv
