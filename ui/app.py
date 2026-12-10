@@ -45,7 +45,7 @@ with st.sidebar:
 
     username = st.selectbox("Demo user", demo_choices)
     selected_user = username.split()[0]
-    if selected_user == "carol":
+    if selected_user == "carol" and health_info.get("admin_requires_password", False):
         login_pw = st.text_input("Admin password", type="password", placeholder="Enter private admin password")
     else:
         login_pw = DEMO_PASSWORD

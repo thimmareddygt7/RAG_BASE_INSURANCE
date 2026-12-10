@@ -200,6 +200,8 @@ class Api(unittest.TestCase):
             admin_password="",
         ))
         self.assertTrue(ro_client.get("/health").json()["readonly"])
+        self.assertFalse(ro_client.get("/health").json()["admin_requires_password"])
+        self.assertTrue(self.client.get("/health").json()["admin_requires_password"] is False)
         # carol cannot log in at all when readonly=True and no private admin_password is set
         self.assertEqual(
             ro_client.post("/auth/login", json={"username": "carol", "password": PASSWORD}).status_code,
@@ -219,6 +221,7 @@ class Api(unittest.TestCase):
             public_demo_readonly=True,
             admin_password="private-admin-secret-99",
         ))
+        self.assertTrue(priv_client.get("/health").json()["admin_requires_password"])
         self.assertEqual(
             priv_client.post("/auth/login", json={"username": "carol", "password": PASSWORD}).status_code,
             401,

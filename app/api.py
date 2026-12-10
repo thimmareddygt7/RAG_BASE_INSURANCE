@@ -51,6 +51,7 @@ class HealthResponse(BaseModel):
     stage: str | None
     mode: str
     readonly: bool
+    admin_requires_password: bool = False
     disclaimer: str
 
 
@@ -222,7 +223,9 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
         return HealthResponse(status="ok", app=settings.get("app.name"),
                               version=settings.get("app.version"), stage=settings.stage,
                               mode="offline-demo" if offline else "live",
-                              readonly=public_demo_readonly, disclaimer=disclaimer)
+                              readonly=public_demo_readonly,
+                              admin_requires_password=bool(admin_pw),
+                              disclaimer=disclaimer)
 
     @app.post("/auth/login", response_model=TokenResponse, tags=["auth"])
     def login(body: LoginRequest, request: Request) -> TokenResponse:

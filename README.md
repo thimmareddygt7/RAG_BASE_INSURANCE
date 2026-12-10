@@ -95,14 +95,16 @@ python scripts/audit_sample.py create --stage stage4_rerank    # then fill in th
 Read the "Run integrity" table in `eval/results/REPORT.md` before trusting any number. A harder companion benchmark is `data/gold/gold_questions_blind.csv` (run it with `--gold data/gold/gold_questions_blind.csv --tag blind`).
 Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make lint`, `make validate-gold`.
 
-## Live Deployment (AWS EC2)
+## Live Deployment & Two Access Modes
 
-- **Streamlit UI:** `http://13.239.137.215:8501` *(live demo over plain HTTP on a bare IP while the EC2 instance runs — attach a domain + HTTPS via Nginx/Certbot before real use; FastAPI stays internal on `127.0.0.1` so it does not clash with port `8000`)*
+| Mode | URL | Users Available | Capabilities |
+|---|---|---|---|
+| **Public Demo (AWS EC2, Read-Only)** | `http://13.239.137.215:8501` | `alice` (`policyholder`), `bob` (`agent`) | Q&A + RBAC + citations (`PUBLIC_DEMO_READONLY=1`; uploads & admin mutations disabled) |
+| **Local Full Mode (`docker compose up`)** | `http://localhost:8501` | `alice`, `bob`, **`carol` (`admin`)** | Full Q&A, **PDF Upload** (`bob`/`carol`), and **Admin Panel** (reindex & delete) |
+
 - **Deployed stage:** `stage4_rerank` (hybrid dense + BM25 search with RRF and cross-encoder reranking — highest measured accuracy on both main and blind benchmarks)
-- **Public read-only demo accounts (`PUBLIC_DEMO_READONLY=1`, password `demo-password`):**
-  - `alice` (`policyholder`) — sees customer policies only; blocked from `AGENT_GUIDE_FAKE`
-  - `bob` (`agent`) — sees customer policies + `AGENT_GUIDE_FAKE`
-  - *(Admin login `carol` uses a private `ADMIN_PASSWORD` in `.env`, and public uploads / admin mutations are disabled when `PUBLIC_DEMO_READONLY=1`.)*
+- **Public AWS caveat:** `http://13.239.137.215:8501` runs over plain HTTP on a bare IP while the EC2 instance is running — attach a domain + HTTPS via Nginx/Certbot before real use; FastAPI stays internal on `127.0.0.1` so it does not clash with port `8000`.
+- **Public demo password:** `demo-password` for `alice` and `bob` only. Admin login `carol` uses a private `ADMIN_PASSWORD` in `.env` on EC2, while all 3 users (`alice`, `bob`, `carol`) work in one click locally at `http://localhost:8501`.
 
 ### Deploy your own copy on AWS EC2
 
