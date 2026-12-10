@@ -27,7 +27,7 @@ services:
     container_name: insurance-rag-api
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"   # localhost-only; set API_PORT=8001 if 8000 is taken
     env_file:
       - .env
     environment:
@@ -61,6 +61,7 @@ services:
       - "8501:8501"
     environment:
       - API_URL=http://api:8000
+      - PUBLIC_DEMO_READONLY=${PUBLIC_DEMO_READONLY:-0}
     volumes:
       - ./ui:/app/ui
     depends_on:

@@ -11,13 +11,16 @@ Ask plain-English questions about health insurance policy documents and get answ
 
 ## Status & Key Results
 
-- **Implemented, unit-tested & live on AWS EC2:** Full end-to-end pipeline (PyMuPDF parsing, Tesseract OCR, layout chunking, Qdrant dense + BM25 hybrid search, cross-encoder reranking, citation verification, refusal calibration, JWT role-based access control, incremental indexing, FastAPI backend, Streamlit UI with PDF upload & Admin Panel). **184 unit tests** pass offline (`python -m unittest discover tests`, 1 skipped optional `pdfplumber` check).
+- **Implemented, unit-tested & deployable:** Full end-to-end pipeline (PyMuPDF parsing, Tesseract OCR, layout chunking, Qdrant dense + BM25 hybrid search, cross-encoder reranking, citation verification, refusal calibration, JWT role-based access control, incremental indexing, FastAPI backend with rate limits & streaming upload validation, Streamlit UI). Unit tests run offline with deterministic stand-ins.
 - **All 5 stages evaluated (`openai/gpt-oss-20b`, zero model drift):**
-  - **Main benchmark (100 questions):** Stage 4 (`+ reranker`) achieved **93.3% accuracy** (`84/90`, 95% CI 86.2–96.9), **98.9% hit@5**, **100.0% refusal accuracy**, and **1.4% false refusal**; Stage 6 (`+ OCR & tables`) reached **100.0% hit@5** on answerable questions.
-  - **Blind benchmark (71 paraphrased / near-miss questions):** Adding the cross-encoder reranker (Stage 4) boosted accuracy from 60.9% → **91.3%** (`42/46`, $p < 0.001$) and MRR from 0.679 → **0.913** ($+0.234$, 95% CI +0.132 to +0.335), with **95.0% refusal accuracy**.
-  - Full tables, confidence intervals, McNemar tests, and failure analysis are in [`docs/results.md`](docs/results.md) and [`eval/results/REPORT.md`](eval/results/REPORT.md).
-- **Human judge audit complete:** **20/20** (`100%`, 95% CI 84–100%) agreement between human verdicts and the LLM judge on `stage4_rerank` ([`eval/audit/stage4_rerank_audit.md`](eval/audit/stage4_rerank_audit.md)).
-- **Synthetic corpus + live PDF uploads:** The shipped benchmark corpus (`AGENT_GUIDE_FAKE` + 4 generated PDFs) is fictional so there is no proprietary insurer data in git; any real PDF (up to 50 MB) can be uploaded and queried directly via the Streamlit UI (`POST /upload`). *(Shipped gold CSVs remain `status=drafted` in git until `scripts/check_gold_evidence.py --write-verified` runs against locally generated PDFs.)*
+  - **Hybrid search alone (`stage3_hybrid`) made things worse:** Main accuracy fell from **92.2% to 78.9%** (*p* = 0.002), and Blind accuracy fell from **84.8% to 60.9%** (*p* = 0.007).
+  - **The cross-encoder reranker (`stage4_rerank`) fixed it:** On the 71-question Blind set, `hit@1` rose from **52.2% to 84.8%**, `MRR` rose from **0.679 to 0.913** (*p* < 0.001), correct answers rose from **60.9% to 91.3%**, and false refusals dropped from **32.4% to 2.7%** (Main set: **93.3%** accuracy, **98.9% hit@5**).
+  - **Why OCR (`stage6_ocr_tables`) shows no overall accuracy gain:** The synthetic corpus has **only one scanned page** (`SPECIAL_RIDER_SCANNED`), so OCR cannot demonstrate a broad gain over Stage 4 on this dataset. Because Stages 5 and 6 did not beat Stage 4, **`stage4_rerank`** is deployed by default.
+  - Full tables, 95% confidence intervals, McNemar tests, and failure modes are in [`docs/results.md`](docs/results.md), [`eval/results/REPORT.md`](eval/results/REPORT.md), and [`eval/results/REPORT_blind.md`](eval/results/REPORT_blind.md).
+- **Benchmark provenance & judge audit:**
+  - All 100 main and 71 blind gold rows ship as `status=drafted` in git (enforced by unit tests; `scripts/check_gold_evidence.py --write-verified --ocr` verifies page evidence against generated PDFs during evaluation runs).
+  - Judge vs review agreement on `stage4_rerank` is **20/20** (`100%`, 95% CI 84–100%, [`eval/audit/stage4_rerank_audit.md`](eval/audit/stage4_rerank_audit.md)); rows in [`eval/audit/stage4_rerank_audit.csv`](eval/audit/stage4_rerank_audit.csv) were checked interactively with AI assistance against `gold_answer` and `evidence_text`, with per-row notes recorded in the sheet.
+- **Synthetic corpus + scoped private uploads:** The shipped corpus (`AGENT_GUIDE_FAKE` + 4 generated PDFs) is fictional so no proprietary insurer data is in git. When uploads are enabled (disabled in read-only public demo mode), only `agent` and `admin` roles may upload PDFs, each upload is scoped strictly to the uploader's own group, and is labeled **unverified**.
 
 ## Try it in two minutes, no API key
 
@@ -60,7 +63,7 @@ More in [`docs/architecture.md`](docs/architecture.md), with the reasoning for e
 | **5** | + Section-aware chunking (tables whole, headings) | **93.3%** (84/90) | 98.9% | 87.0% (40/46) | 0.906 | 6743 ms |
 | **6** | + OCR for scanned pages, PDF tables, column order | 86.7% (78/90) | **100.0%** | 84.8% (39/46) | 0.851 | **6420 ms** |
 
-Select a stage with `RAG_STAGE=stage4_rerank` (best QA accuracy) or `RAG_STAGE=stage6_ocr_tables` (best for scanned PDFs and tables). Full 95% confidence intervals and McNemar p-values are in [`docs/results.md`](docs/results.md); methodology is in [`docs/evaluation_plan.md`](docs/evaluation_plan.md).
+Select `RAG_STAGE=stage4_rerank` (best measured accuracy on both benchmarks; deployed default). Full 95% confidence intervals and McNemar p-values are in [`docs/results.md`](docs/results.md); methodology is in [`docs/evaluation_plan.md`](docs/evaluation_plan.md).
 
 ## Stack
 
@@ -92,17 +95,16 @@ Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make l
 
 ## Live Deployment (AWS EC2)
 
-- **Streamlit UI:** `http://13.239.137.215:8501` *(live when the EC2 demo instance is running)*
-- **FastAPI Docs:** `http://13.239.137.215:8000/docs`
-- **Active stage:** `stage6_ocr_tables` (hybrid dense + BM25 search, cross-encoder reranking, structure-aware chunking, Tesseract OCR, and PyMuPDF table parsing)
-- **Demo logins (password `demo-password`):**
-  - `alice` (`policyholder`) — sees customer policies & uploaded PDFs; blocked from internal agent guides
+- **Streamlit UI:** `http://13.239.137.215:8501` *(live when the EC2 demo instance is running; FastAPI runs internally over Docker networking and binds `127.0.0.1:8001` so it does not clash with port `8000`)*
+- **Deployed stage:** `stage4_rerank` (hybrid dense + BM25 search with RRF and cross-encoder reranking — highest measured accuracy on both main and blind benchmarks)
+- **Public read-only demo accounts (`PUBLIC_DEMO_READONLY=1`, password `demo-password`):**
+  - `alice` (`policyholder`) — sees customer policies only; blocked from `AGENT_GUIDE_FAKE`
   - `bob` (`agent`) — sees customer policies + `AGENT_GUIDE_FAKE`
-  - `carol` (`admin`) — full document access + **🛠️ Admin Panel** (corpus reindex & document deletion)
+  - *(Admin login `carol` uses a private `ADMIN_PASSWORD` in `.env`, and public uploads / admin mutations are disabled when `PUBLIC_DEMO_READONLY=1`.)*
 
 ### Deploy your own copy on AWS EC2
 
-1. Launch an **Ubuntu 24.04 LTS** **`t3.medium`** (2 vCPU, 4 GB RAM, 30 GB gp3) EC2 instance with inbound ports **`22`** and **`8501`** (or **`80`/`443`** with Nginx).
+1. Launch an **Ubuntu 24.04 LTS** **`t3.medium`** (2 vCPU, 4 GB RAM, 30 GB gp3) EC2 instance with inbound ports **`22`** and **`8501`** (or **`80`/`443`** with Nginx; keep `6333` and `8000`/`8001` closed publicly).
 2. Connect via SSH / EC2 Instance Connect and run:
    ```bash
    git clone https://github.com/thimmareddygt7/RAG_BASE_INSURANCE.git
@@ -116,13 +118,13 @@ See [`docs/aws_ec2_deploy.md`](docs/aws_ec2_deploy.md) for the full AWS Console 
 
 | Endpoint | Who | Purpose |
 |---|---|---|
-| `GET /health` | anyone | Liveness and mode |
-| `POST /auth/login` | anyone | Returns a signed token (demo users: alice, bob, carol) |
-| `GET /documents` | signed in | Documents visible to your group |
-| `POST /ask` | signed in | Answer with citations and sources |
-| `POST /upload` | signed in | Upload a PDF (up to 50 MB) and index it into Qdrant |
-| `POST /admin/reindex` | admin | Incremental reindex of the official corpus (`sources.csv`) |
-| `DELETE /admin/documents/{doc_id}` | admin | Delete a document and its chunks from Qdrant |
+| `GET /health` | anyone | Liveness, stage, mode, and `readonly` flag |
+| `POST /auth/login` | anyone (rate-limited) | Returns a signed JWT (`carol` blocked/private in public demo) |
+| `GET /documents` | signed in | Documents visible to your group (flags unverified uploads) |
+| `POST /ask` | signed in (rate-limited) | Answer with verified citations and sources |
+| `POST /upload` | `agent` or `admin` (non-readonly, rate-limited) | Stream-checked `%PDF-` upload (<=50 MB), scoped to uploader's group, labeled unverified |
+| `POST /admin/reindex` | `admin` (non-readonly) | Incremental reindex of the official corpus (`sources.csv`) |
+| `DELETE /admin/documents/{doc_id}` | `admin` (non-readonly) | Delete a document and its chunks from Qdrant |
 
 ## Repository layout
 
@@ -134,8 +136,9 @@ scripts/    generate_sample_pdfs, check_gold_evidence, build_blind_gold, audit_s
 deploy/     EC2 Docker setup script (ec2_setup.sh) and Nginx reverse proxy config (nginx.conf)
 data/       gold/ (questions, blind questions, sources, permission tests), synthetic/ (offline demo)
 docs/       architecture, evaluation plan, data rules, decisions, results, runbook, demo script, AWS guide
-tests/      unit tests 
+tests/      unit tests
 ui/         Streamlit app (Q&A, PDF upload, and Admin Panel tabs)
+.github/    CI workflow (ci.yml)
 ```
 
 ## Data and legal
@@ -148,9 +151,9 @@ Only public documents are used and none are committed. `scripts/download.py` reb
 - Answer and judge use the same model, which can bias scoring. Audit a sample by hand (`scripts/audit_sample.py`) and report the agreement with its confidence interval.
 - The main gold set names the product and version in almost every question, so retrieval looks easy. The blind set removes those hints.
 - The refusal threshold is only fitted when the calibration split has at least 5 answerable and 5 unanswerable questions. Otherwise the model's own refusal is used.
-- The corpus is four generated documents, so results say little about real insurer PDFs.
+- The corpus is four generated documents (with only one scanned page, which is why the OCR stage cannot show a broad gain over Stage 4), so results say little about real multi-page insurer PDFs.
 - Table extraction from PDFs depends on PyMuPDF and may fail on complex layouts. Test it on your documents first.
-- Demo accounts only. A real deployment needs a user database, rate limiting and audit logs.
+- Demo accounts only (plus in-memory per-process rate limiting). A multi-worker production deployment needs a user database, distributed rate limiting (e.g. Redis) and audit logs.
 - Hosted model names can be retired. Recheck `config.yaml` before reruns.
 - English-language documents only.
 

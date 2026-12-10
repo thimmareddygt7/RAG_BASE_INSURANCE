@@ -17,19 +17,45 @@ SAMPLES = [
     "What is the annual premium for a 45-year-old?",
 ]
 
+
+def _fetch_health() -> dict:
+    try:
+        r = httpx.get(f"{API_URL}/health", timeout=5)
+        if r.status_code == 200:
+            return r.json()
+    except httpx.HTTPError:
+        pass
+    return {"readonly": os.environ.get("PUBLIC_DEMO_READONLY", "") == "1"}
+
+
 st.set_page_config(page_title="Health Insurance RAG", page_icon="🩺", layout="wide")
 st.title("🩺 Health Insurance Policy Q&A")
 st.warning("Demo only, not insurance advice.")
 
+health_info = _fetch_health()
+is_readonly_demo = bool(health_info.get("readonly", False))
+
 with st.sidebar:
     st.header("👤 Sign in")
-    username = st.selectbox("Demo user", ["alice (policyholder)", "bob (agent)", "carol (admin)"])
+    if is_readonly_demo:
+        st.info("Public demo is read-only: use **Alice** or **Bob** to test access control. Admin & uploads are disabled.")
+        demo_choices = ["alice (policyholder)", "bob (agent)"]
+    else:
+        demo_choices = ["alice (policyholder)", "bob (agent)", "carol (admin)"]
+
+    username = st.selectbox("Demo user", demo_choices)
+    selected_user = username.split()[0]
+    if selected_user == "carol":
+        login_pw = st.text_input("Admin password", type="password", placeholder="Enter private admin password")
+    else:
+        login_pw = DEMO_PASSWORD
+
     if st.button("Log in", use_container_width=True):
         try:
             r = httpx.post(
                 f"{API_URL}/auth/login",
                 timeout=30,
-                json={"username": username.split()[0], "password": DEMO_PASSWORD},
+                json={"username": selected_user, "password": login_pw},
             )
             r.raise_for_status()
             st.session_state["auth"] = r.json()
@@ -47,9 +73,10 @@ with st.sidebar:
                 sidebar_docs = docs_resp.json()
                 st.subheader(f"📚 Documents ({len(sidebar_docs)})")
                 for d in sidebar_docs:
-                    is_upload = d["doc_id"].startswith("UPLOAD_")
-                    icon = "📄" if is_upload else "📋"
-                    st.write(f"{icon} `{d['doc_id']}` ({d.get('version', 'v1')})")
+                    is_upload = d["doc_id"].startswith("UPLOAD_") or not d.get("verified", True)
+                    icon = "⚠️ 📄" if is_upload else "📋"
+                    tag = " [unverified]" if is_upload else ""
+                    st.write(f"{icon} `{d['doc_id']}` ({d.get('version', 'v1')}){tag}")
         except Exception as exc:
             st.caption(f"Could not load documents: {exc}")
 
@@ -62,13 +89,20 @@ if not auth:
     st.stop()
 
 headers = {"Authorization": f"Bearer {auth['access_token']}"}
-is_admin = auth.get("group") == "admin"
+user_group = auth.get("group", "")
+can_upload = (not is_readonly_demo) and user_group in ("agent", "admin")
+can_admin = (not is_readonly_demo) and user_group == "admin"
 
-if is_admin:
-    tab_qa, tab_upload, tab_admin = st.tabs(["💬 Ask Questions", "📤 Upload Policy PDF", "🛠️ Admin Panel"])
-else:
-    tab_qa, tab_upload = st.tabs(["💬 Ask Questions", "📤 Upload Policy PDF"])
-    tab_admin = None
+tab_names = ["💬 Ask Questions"]
+if can_upload:
+    tab_names.append("📤 Upload Policy PDF")
+if can_admin:
+    tab_names.append("🛠️ Admin Panel")
+
+tabs = st.tabs(tab_names)
+tab_qa = tabs[0]
+tab_upload = tabs[1] if can_upload else None
+tab_admin = tabs[2 if can_upload else 1] if can_admin else None
 
 # =========================================================================
 # Tab 1: Ask Questions
@@ -125,46 +159,48 @@ with tab_qa:
                 st.error(f"Connection error: {exc}")
 
 # =========================================================================
-# Tab 2: Upload PDF
+# Tab 2: Upload PDF (agent/admin only, disabled in read-only public demo)
 # =========================================================================
-with tab_upload:
-    st.subheader("📄 Upload a New Policy PDF")
-    st.write(
-        "Upload any health insurance policy or terms document in PDF format. "
-        "The system will automatically extract text and tables, split into semantic chunks, "
-        "compute vector embeddings, and index it into the Qdrant vector database so you can query it immediately."
-    )
+if tab_upload is not None:
+    with tab_upload:
+        st.subheader("📄 Upload a New Policy PDF (Marked Unverified)")
+        st.write(
+            "Upload a PDF policy or terms document. Uploaded documents are marked **unverified** "
+            "and scoped strictly to your own user group so they never leak to other roles."
+        )
 
-    uploaded_file = st.file_uploader(
-        "Choose a PDF file",
-        type=["pdf"],
-        help="Upload standard digital or scanned PDF (up to 50 MB)",
-    )
+        uploaded_file = st.file_uploader(
+            "Choose a PDF file",
+            type=["pdf"],
+            help="Upload standard digital or scanned PDF (up to 50 MB)",
+        )
 
-    if uploaded_file is not None:
-        file_bytes = uploaded_file.getvalue()
-        file_size_kb = len(file_bytes) / 1024
-        st.write(f"**Selected File:** `{uploaded_file.name}` ({file_size_kb:.1f} KB)")
+        if uploaded_file is not None:
+            file_bytes = uploaded_file.getvalue()
+            file_size_kb = len(file_bytes) / 1024
+            st.write(f"**Selected File:** `{uploaded_file.name}` ({file_size_kb:.1f} KB)")
 
-        if st.button("🚀 Upload & Index PDF", type="primary"):
-            with st.spinner("Uploading, chunking, and embedding PDF into Qdrant..."):
-                try:
-                    files = {"file": (uploaded_file.name, file_bytes, "application/pdf")}
-                    r = httpx.post(f"{API_URL}/upload", headers=headers, files=files, timeout=180)
-                    if r.status_code == 200:
-                        res = r.json()
-                        st.success(res["message"])
-                        st.markdown(f"""
-                        - **Document ID:** `{res['doc_id']}`
-                        - **Original File:** `{res['filename']}`
-                        - **Chunks Created & Indexed:** `{res['chunks_indexed']}`
-                        """)
-                        st.info("👉 Switch to the **'💬 Ask Questions'** tab to ask any question about your document!")
-                        st.rerun()
-                    else:
-                        st.error(f"Upload failed ({r.status_code}): {r.text}")
-                except Exception as exc:
-                    st.error(f"Error connecting to server: {exc}")
+            if st.button("🚀 Upload & Index PDF", type="primary"):
+                with st.spinner("Uploading, chunking, and embedding PDF into Qdrant..."):
+                    try:
+                        files = {"file": (uploaded_file.name, file_bytes, "application/pdf")}
+                        r = httpx.post(f"{API_URL}/upload", headers=headers, files=files, timeout=180)
+                        if r.status_code == 200:
+                            res = r.json()
+                            st.warning(res["message"])
+                            st.markdown(f"""
+                            - **Document ID:** `{res['doc_id']}`
+                            - **Original File:** `{res['filename']}`
+                            - **Status:** `Unverified` (`verified: {res.get('verified', False)}`)
+                            - **Visible To Groups:** `{res.get('allowed_groups', [])}`
+                            - **Chunks Created & Indexed:** `{res['chunks_indexed']}`
+                            """)
+                            st.info("👉 Switch to the **'💬 Ask Questions'** tab to ask any question about your document!")
+                            st.rerun()
+                        else:
+                            st.error(f"Upload failed ({r.status_code}): {r.text}")
+                    except Exception as exc:
+                        st.error(f"Error connecting to server: {exc}")
 
 # =========================================================================
 # Tab 3: Admin Panel (carol only)

@@ -7,21 +7,23 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
 import tempfile
+import time
 import uuid
+from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Callable
+from threading import Lock
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.auth import (AuthError, User, authenticate, create_token, decode_token,
-                      load_users)
+                      hash_password, load_users)
 from app.config import ROOT, ConfigError, Settings, load_settings
 from app.dataset import get_dataset, sync_dataset
 from app.ingest.indexer import _load_manifest, _save_manifest, build_doc_chunks
@@ -32,6 +34,14 @@ log = logging.getLogger("insurance_rag")
 
 # Uploaded PDFs land here (persists across restarts, excluded from git)
 UPLOAD_DIR = ROOT / "data" / "uploads"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+UPLOAD_STREAM_CHUNK = 1024 * 1024
+PDF_MAGIC = b"%PDF-"
+DEFAULT_RATE_LIMITS = {
+    "login": (30, 60),
+    "ask": (30, 60),
+    "upload": (5, 60),
+}
 
 
 class HealthResponse(BaseModel):
@@ -40,6 +50,7 @@ class HealthResponse(BaseModel):
     version: str
     stage: str | None
     mode: str
+    readonly: bool
     disclaimer: str
 
 
@@ -91,6 +102,8 @@ class UploadResponse(BaseModel):
     doc_id: str
     filename: str
     chunks_indexed: int
+    verified: bool
+    allowed_groups: list[str]
     message: str
 
 
@@ -98,6 +111,33 @@ class DeleteDocResponse(BaseModel):
     doc_id: str
     chunks_deleted: int
     message: str
+
+
+class SlidingWindowLimiter:
+    """Thread-safe in-memory per-key sliding-window rate limiter."""
+
+    def __init__(self, limits: dict[str, tuple[int, int]]) -> None:
+        self._limits = limits
+        self._hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._lock = Lock()
+
+    def check(self, bucket: str, key: str) -> None:
+        max_req, window = self._limits.get(bucket, (0, 60))
+        if max_req <= 0:
+            return
+        now = time.monotonic()
+        cutoff = now - window
+        with self._lock:
+            q = self._hits[(bucket, key)]
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= max_req:
+                raise HTTPException(429, f"Rate limit exceeded for {bucket}; try again shortly")
+            q.append(now)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 @dataclass
@@ -120,17 +160,40 @@ class Runtime:
         return self.pipeline
 
 
+def _env_int(name: str, default: int) -> int:
+    import os
+    raw = os.environ.get(name, "").strip()
+    return int(raw) if raw.isdigit() else default
+
+
 def create_app(settings: Settings | None = None, offline: bool | None = None,
-               pipeline_factory: Callable[[], RagPipeline] | None = None) -> FastAPI:
+               pipeline_factory: Callable[[], RagPipeline] | None = None,
+               public_demo_readonly: bool | None = None,
+               admin_password: str | None = None,
+               rate_limits: dict[str, tuple[int, int]] | None = None) -> FastAPI:
     import os
 
     settings = settings or load_settings()
     if offline is None:
         offline = os.environ.get("RAG_OFFLINE", "") == "1"
+    if public_demo_readonly is None:
+        public_demo_readonly = os.environ.get("PUBLIC_DEMO_READONLY", "") == "1"
+    admin_pw = admin_password if admin_password is not None else os.environ.get("ADMIN_PASSWORD", "").strip()
+
     runtime = Runtime(settings, offline, "synthetic" if offline else "real")
     if pipeline_factory is not None:
         runtime.pipeline = pipeline_factory()
     runtime.users = load_users(ROOT / settings.get("auth.users_file"))
+    if admin_pw and "carol" in runtime.users:
+        runtime.users["carol"] = {**runtime.users["carol"], "password_hash": hash_password(admin_pw)}
+
+    limits = rate_limits or {
+        "login": (_env_int("RATE_LIMIT_LOGIN", DEFAULT_RATE_LIMITS["login"][0]), 60),
+        "ask": (_env_int("RATE_LIMIT_ASK", DEFAULT_RATE_LIMITS["ask"][0]), 60),
+        "upload": (_env_int("RATE_LIMIT_UPLOAD", DEFAULT_RATE_LIMITS["upload"][0]), 60),
+    }
+    limiter = SlidingWindowLimiter(limits)
+
     groups = settings.get("auth.groups")
     algorithm = settings.get("auth.algorithm")
     disclaimer = settings.get("app.disclaimer")
@@ -158,10 +221,14 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
     def health() -> HealthResponse:
         return HealthResponse(status="ok", app=settings.get("app.name"),
                               version=settings.get("app.version"), stage=settings.stage,
-                              mode="offline-demo" if offline else "live", disclaimer=disclaimer)
+                              mode="offline-demo" if offline else "live",
+                              readonly=public_demo_readonly, disclaimer=disclaimer)
 
     @app.post("/auth/login", response_model=TokenResponse, tags=["auth"])
-    def login(body: LoginRequest) -> TokenResponse:
+    def login(body: LoginRequest, request: Request) -> TokenResponse:
+        limiter.check("login", _client_ip(request))
+        if public_demo_readonly and body.username == "carol" and not admin_pw:
+            raise HTTPException(403, "Admin login is disabled in read-only public demo mode")
         try:
             user = authenticate(runtime.users, body.username, body.password)
             token = create_token(user, settings.require_auth_secret(), algorithm,
@@ -176,10 +243,12 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
 
     @app.get("/documents", tags=["rag"])
     def documents(user: User = Depends(current_user)) -> list[dict]:
-        return runtime.get_pipeline().store.list_docs([user.group])
+        docs = runtime.get_pipeline().store.list_docs([user.group])
+        return [{**d, "verified": not d["doc_id"].startswith("UPLOAD_")} for d in docs]
 
     @app.post("/ask", response_model=AskResponse, tags=["rag"])
-    def ask(body: AskRequest, user: User = Depends(current_user)) -> AskResponse:
+    def ask(body: AskRequest, request: Request, user: User = Depends(current_user)) -> AskResponse:
+        limiter.check("ask", f"{user.username}:{_client_ip(request)}")
         result = runtime.get_pipeline().ask(body.question, user.group, body.version_scope)
         sources = [SourceOut(doc_id=h.chunk.doc_id, title=h.chunk.title, version=h.chunk.version,
                              page=h.chunk.page, section=h.chunk.section, score=h.score,
@@ -191,34 +260,60 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
             sources=sources, timings_ms=result.timings_ms, disclaimer=disclaimer)
 
     @app.post("/upload", response_model=UploadResponse, tags=["rag"])
-    async def upload_pdf(file: UploadFile = File(...),
+    async def upload_pdf(request: Request, file: UploadFile = File(...),
                          user: User = Depends(current_user)) -> UploadResponse:
-        """Upload a PDF and index it immediately so it can be queried via /ask."""
+        """Upload a PDF (agent/admin only, scoped to uploader's group, marked unverified)."""
+        if public_demo_readonly:
+            raise HTTPException(403, "Uploads are disabled in read-only public demo mode")
+        if user.group not in ("agent", "admin"):
+            raise HTTPException(403, "Only agents and admins can upload documents")
+        limiter.check("upload", f"{user.username}:{_client_ip(request)}")
+
         if not file.filename or not file.filename.lower().endswith(".pdf"):
             raise HTTPException(400, "Only PDF files are accepted")
-        if file.size and file.size > 50 * 1024 * 1024:
-            raise HTTPException(413, "File too large (max 50 MB)")
 
-        # Sanitise the filename and create a unique doc_id
         safe_name = re.sub(r"[^\w.\-]", "_", file.filename or "upload.pdf")
         doc_id = f"UPLOAD_{uuid.uuid4().hex[:8].upper()}_{safe_name[:-4]}"[:64]
         dest = UPLOAD_DIR / f"{doc_id}.pdf"
-
-        # Save to disk
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        content = await file.read()
-        dest.write_bytes(content)
-        log.info("upload: saved %s (%d bytes) as %s", file.filename, len(content), dest)
 
-        # Index via the same pipeline used by /ask
+        # Stream in 1 MB chunks: enforce PDF magic header and size cap before buffering in memory
+        total_bytes = 0
+        try:
+            with dest.open("wb") as out:
+                while True:
+                    chunk = await file.read(UPLOAD_STREAM_CHUNK)
+                    if not chunk:
+                        break
+                    if total_bytes == 0 and not chunk.startswith(PDF_MAGIC):
+                        raise HTTPException(400, "Invalid PDF file (missing %PDF- header)")
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, "File too large (max 50 MB)")
+                    out.write(chunk)
+            if total_bytes == 0:
+                raise HTTPException(400, "Uploaded PDF file is empty")
+        except HTTPException:
+            dest.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(500, f"Failed to save upload: {exc}") from exc
+        finally:
+            await file.close()
+
+        log.info("upload: saved %s (%d bytes) as %s for group=%s",
+                 file.filename, total_bytes, dest, user.group)
+
         pipeline = runtime.get_pipeline()
         cfg = settings.cfg
-        allowed_groups = tuple(settings.get("auth.groups", [user.group]))
+        # Scope strictly to the uploader's own group so customer searches never see unverified uploads
+        allowed_groups = (user.group,)
         source = SourceDoc(
             doc_id=doc_id,
-            kind="upload",
+            kind="upload_unverified",
             insurer="",
-            product=safe_name[:-4],
+            product=f"[UNVERIFIED] {safe_name[:-4]}",
             version="v1",
             path=dest,
             allowed_groups=allowed_groups,
@@ -229,7 +324,7 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
         except Exception as exc:
             dest.unlink(missing_ok=True)
             log.error("upload: chunking failed for %s: %s", doc_id, exc)
-            raise HTTPException(500, f"Could not parse PDF: {exc}") from exc
+            raise HTTPException(400, f"Could not parse PDF: {exc}") from exc
 
         if not chunks:
             dest.unlink(missing_ok=True)
@@ -241,16 +336,23 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
             part = chunks[i:i + batch]
             pipeline.store.upsert(part,
                                   pipeline.embedder.embed_documents([c.text for c in part]))
-        log.info("upload: indexed %d chunks for %s", len(chunks), doc_id)
+        log.info("upload: indexed %d unverified chunks for %s (groups=%s)",
+                 len(chunks), doc_id, allowed_groups)
         return UploadResponse(
             doc_id=doc_id,
             filename=file.filename or safe_name,
             chunks_indexed=len(chunks),
-            message=f"✅ Indexed {len(chunks)} chunks. You can now ask questions about this document.",
+            verified=False,
+            allowed_groups=list(allowed_groups),
+            message=(
+                f"Indexed {len(chunks)} chunks as UNVERIFIED (visible only to '{user.group}')."
+            ),
         )
 
     @app.post("/admin/reindex", tags=["admin"])
     def reindex(user: User = Depends(current_user)) -> dict:
+        if public_demo_readonly:
+            raise HTTPException(403, "Admin mutations are disabled in read-only public demo mode")
         if user.group != "admin":
             raise HTTPException(403, "Admin only")
         pipeline = runtime.get_pipeline()
@@ -261,6 +363,8 @@ def create_app(settings: Settings | None = None, offline: bool | None = None,
     @app.delete("/admin/documents/{doc_id}", response_model=DeleteDocResponse, tags=["admin"])
     def delete_document(doc_id: str, user: User = Depends(current_user)) -> DeleteDocResponse:
         """Remove a document and its chunks from the vector store (admin only)."""
+        if public_demo_readonly:
+            raise HTTPException(403, "Admin mutations are disabled in read-only public demo mode")
         if user.group != "admin":
             raise HTTPException(403, "Admin only")
         if ".." in doc_id or not re.fullmatch(r"[A-Za-z0-9_.\-]+", doc_id):

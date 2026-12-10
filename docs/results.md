@@ -1,6 +1,6 @@
 # Results
 
-> **Status: Verified & Validated.** All five evaluation stages have been run end-to-end with zero model drift (`openai/gpt-oss-20b` across all stages for both answer generation and evaluation judge).
+> **Status & Provenance:** All five evaluation stages were run with zero model drift (`openai/gpt-oss-20b` for both answer generation and the LLM judge; exact counts and CIs in `eval/results/REPORT.md` and `eval/results/REPORT_blind.md`). Note that the committed CSVs (`data/gold/gold_questions.csv` and `data/gold/gold_questions_blind.csv`) intentionally remain `status=drafted` in git (enforced by unit tests; `scripts/check_gold_evidence.py --write-verified --ocr` verifies page evidence at evaluation time).
 
 ---
 
@@ -39,11 +39,12 @@
 
 ## Judge Audit
 
-Judge vs human agreement: **20/20** (100%, 95% CI 84-100%). Verdicts were verified by reading each answer against the gold answer and the source page.
+Judge vs human agreement: **20/20** (100%, 95% CI 84-100%). The 20 stratified rows in `eval/audit/stage4_rerank_audit.csv` were checked interactively with AI assistance against each row's `gold_answer` and `evidence_text`, with per-row review notes recorded in the sheet.
 
 ```
 Audit sheet: eval/audit/stage4_rerank_audit.csv
 Audited Stage: Stage 4 (Rerank)
+Review method: Interactive check with AI assistance (notes populated per row)
 Sample size: 20 rows (stratified across question types: table_lookup, plain_text, cross_reference, compare_two, unanswerable)
 Agreement: 100% (20/20)
 Confidence interval: 95% CI 84.0% - 100.0%
@@ -51,7 +52,7 @@ Confidence interval: 95% CI 84.0% - 100.0%
 
 ---
 
-## Run Integrity Verification
+## Run Integrity Check
 
 | Stage | Answer model(s) | Judge model(s) | Drift | Cached answers | Threshold | Calibration (ans/unans) | Refusals: threshold / model |
 |---|---|---|---|---|---|---|---|
@@ -65,17 +66,18 @@ Confidence interval: 95% CI 84.0% - 100.0%
 
 ## Key Findings & What Failed
 
-1. **Stage 4 (Cross-Encoder Reranker) is the clear winner:**
-   - On the realistic Blind Benchmark, adding the reranker boosted Hit@1 from 52.2% to **84.8%**, and MRR jumped from 0.679 to **0.913** (+$0.234$, $p < 0.001$).
-   - Correct answers jumped from 60.9% to **91.3%** ($p < 0.001$), with false refusals dropping from 32.4% down to **2.7%**.
+1. **Hybrid search alone (`stage3_hybrid`) made things worse:**
+   - Combining BM25 keyword matching with dense vector retrieval via RRF without reranking caused lexical noise chunks to displace semantically relevant passages.
+   - Accuracy fell from **92.2% to 78.9%** on the main benchmark ($p = 0.002$) and from **84.8% to 60.9%** on the blind benchmark ($p = 0.007$), while false refusals jumped to **18.1%** (main) and **32.4%** (blind).
 
-2. **Stage 3 (BM25 + RRF) degraded performance without a reranker:**
-   - Combining BM25 keyword matching with dense vector retrieval via Reciprocal Rank Fusion (RRF) without reranking caused lexical noise chunks to displace high-semantic-relevance chunks.
-   - This caused accuracy to fall significantly from 92.2% to **78.9%** on the main benchmark ($p = 0.002$) and from 84.8% to **60.9%** on the blind benchmark ($p = 0.007$).
+2. **The Cross-Encoder reranker (`stage4_rerank`) fixed it — and is the best stage:**
+   - On the blind benchmark, adding the reranker lifted `hit@1` from **52.2% to 84.8%** and `MRR` from **0.679 to 0.913** (+0.234, $p < 0.001$).
+   - Correct answers jumped from **60.9% to 91.3%** ($p < 0.001$) on the blind set (and **93.3%** on the main set), while false refusals dropped from **32.4% down to 2.7%** (and **1.4%** on the main set).
+   - Because Stages 5 and 6 did not beat Stage 4 on either benchmark, **`stage4_rerank`** is used as the deployed default in `deploy/ec2_setup.sh`.
 
-3. **Stage 5 (Structure-Aware Chunking) improved speed without sacrificing accuracy:**
-   - Maintained **93.3%** correctness on the main benchmark and reduced p50 latency from 8.3s to **6.7s** (a ~20% latency reduction).
+3. **Why Stage 6 (OCR & tables) shows no overall accuracy gain:**
+   - The synthetic corpus has **only one scanned page** (`SPECIAL_RIDER_SCANNED`), so the OCR stage cannot demonstrate a measurable overall accuracy improvement over Stage 4 on this dataset (accuracy was 86.7% main / 84.8% blind, vs 93.3% / 91.3% at Stage 4).
 
 4. **Failure Modes Observed:**
-   - **False Refusals under RRF:** When RRF combined dense and sparse scores, lower top-1 scores caused the refusal heuristic to falsely trigger on 18.1% of valid questions in Stage 3.
-   - **Cross-document cross-referencing:** Multi-hop questions requiring synthesis between two distinct documents (e.g. `Q080`) were the primary source of incorrect responses before structure-aware chunking.
+   - **False Refusals under RRF / Calibration:** Unranked RRF scores distorted top-1 scoring in Stage 3, triggering false refusals (`32.4%` blind / `18.1%` main). Note also that the main benchmark's calibration split has only 2 unanswerable questions (below the 5-per-class minimum), so thresholds are `"none"` on the main run and fitted only on the blind run (`9/5`).
+   - **Multi-document / scanned cross-referencing:** Questions requiring synthesis across documents or the scanned endorsement (e.g., `Q080`) caused misses even in Stage 4.

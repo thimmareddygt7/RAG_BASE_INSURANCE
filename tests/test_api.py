@@ -88,7 +88,7 @@ class Api(unittest.TestCase):
         r = client.post("/auth/login", json={"username": "bob", "password": PASSWORD})
         self.assertEqual(r.status_code, 500)
 
-    def test_upload_pdf_and_query(self):
+    def test_upload_pdf_is_restricted_scoped_and_unverified(self):
         import fitz
         doc = fitz.open()
         page = doc.new_page()
@@ -96,22 +96,45 @@ class Api(unittest.TestCase):
         pdf_bytes = doc.tobytes()
         doc.close()
 
+        alice_h = self.token("alice")
+        bob_h = self.token("bob")
+        carol_h = self.token("carol")
+
         files = {"file": ("diamond_rider.pdf", pdf_bytes, "application/pdf")}
-        r = self.client.post("/upload", files=files, headers=self.token("alice"))
+        # Policyholder (alice) cannot upload
+        denied = self.client.post("/upload", files=files, headers=alice_h)
+        self.assertEqual(denied.status_code, 403)
+
+        # Agent (bob) uploads successfully; marked unverified & scoped strictly to agent group
+        r = self.client.post("/upload", files=files, headers=bob_h)
         self.assertEqual(r.status_code, 200, r.text)
         data = r.json()
         self.assertIn("UPLOAD_", data["doc_id"])
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["allowed_groups"], ["agent"])
         self.assertGreater(data["chunks_indexed"], 0)
 
-        # Check it appears in documents list
-        docs = self.client.get("/documents", headers=self.token("alice")).json()
-        doc_ids = [d["doc_id"] for d in docs]
-        self.assertIn(data["doc_id"], doc_ids)
+        # Policyholder (alice) must NOT see bob's uploaded document or retrieve it
+        alice_docs = [d["doc_id"] for d in
+                      self.client.get("/documents", headers=alice_h).json()]
+        self.assertNotIn(data["doc_id"], alice_docs)
+        alice_ask = self.client.post(
+            "/ask",
+            json={"question": "What does the Diamond Rider cover for acupuncture?"},
+            headers=alice_h,
+        ).json()
+        self.assertNotIn("25000", alice_ask["answer"])
 
-        # Query the newly uploaded document
-        ask_res = self.client.post("/ask",
-                                   json={"question": "What does the Diamond Rider cover for acupuncture?"},
-                                   headers=self.token("alice"))
+        # Agent (bob) sees it flagged unverified and can query it
+        bob_docs = {d["doc_id"]: d for d in
+                    self.client.get("/documents", headers=bob_h).json()}
+        self.assertIn(data["doc_id"], bob_docs)
+        self.assertFalse(bob_docs[data["doc_id"]]["verified"])
+        ask_res = self.client.post(
+            "/ask",
+            json={"question": "What does the Diamond Rider cover for acupuncture?"},
+            headers=bob_h,
+        )
         self.assertEqual(ask_res.status_code, 200)
         answer_data = ask_res.json()
         self.assertFalse(answer_data["refused"])
@@ -120,25 +143,98 @@ class Api(unittest.TestCase):
         # Clean up uploaded doc as admin and verify delete endpoint rules
         self.assertEqual(
             self.client.delete(f"/admin/documents/{data['doc_id']}",
-                               headers=self.token("bob")).status_code,
+                               headers=bob_h).status_code,
             403,
         )
         del_res = self.client.delete(f"/admin/documents/{data['doc_id']}",
-                                     headers=self.token("carol"))
+                                     headers=carol_h)
         self.assertEqual(del_res.status_code, 200, del_res.text)
         self.assertGreater(del_res.json()["chunks_deleted"], 0)
         docs_after = [d["doc_id"] for d in
-                      self.client.get("/documents", headers=self.token("carol")).json()]
+                      self.client.get("/documents", headers=carol_h).json()]
         self.assertNotIn(data["doc_id"], docs_after)
         self.assertEqual(
             self.client.delete(f"/admin/documents/{data['doc_id']}",
-                               headers=self.token("carol")).status_code,
+                               headers=carol_h).status_code,
             404,
         )
         self.assertEqual(
             self.client.delete("/admin/documents/bad..id",
-                               headers=self.token("carol")).status_code,
+                               headers=carol_h).status_code,
             400,
+        )
+
+    def test_upload_validates_pdf_magic_header_and_streams_size_limit(self):
+        from unittest.mock import patch
+
+        bob_headers = self.token("bob")
+        bad_header = self.client.post(
+            "/upload",
+            files={"file": ("evil.pdf", b"<html>not a pdf</html>", "application/pdf")},
+            headers=bob_headers,
+        )
+        self.assertEqual(bad_header.status_code, 400)
+
+        with patch("app.api.MAX_UPLOAD_BYTES", 1024):
+            oversized = b"%PDF-1.4\n" + b"0" * 2048
+            res = self.client.post(
+                "/upload",
+                files={"file": ("big.pdf", oversized, "application/pdf")},
+                headers=bob_headers,
+            )
+            self.assertEqual(res.status_code, 413)
+
+    def test_rate_limiting_returns_429(self):
+        client = TestClient(create_app(
+            self.settings, offline=True,
+            rate_limits={"login": (2, 60), "ask": (2, 60), "upload": (2, 60)},
+        ))
+        self.assertEqual(client.post("/auth/login", json={"username": "bob", "password": PASSWORD}).status_code, 200)
+        self.assertEqual(client.post("/auth/login", json={"username": "bob", "password": PASSWORD}).status_code, 200)
+        self.assertEqual(client.post("/auth/login", json={"username": "bob", "password": PASSWORD}).status_code, 429)
+
+    def test_public_demo_readonly_and_private_admin_password(self):
+        ro_client = TestClient(create_app(
+            self.settings, offline=True,
+            public_demo_readonly=True,
+            admin_password="",
+        ))
+        self.assertTrue(ro_client.get("/health").json()["readonly"])
+        # carol cannot log in at all when readonly=True and no private admin_password is set
+        self.assertEqual(
+            ro_client.post("/auth/login", json={"username": "carol", "password": PASSWORD}).status_code,
+            403,
+        )
+        bob_tok = ro_client.post("/auth/login", json={"username": "bob", "password": PASSWORD}).json()["access_token"]
+        self.assertEqual(
+            ro_client.post("/upload",
+                           files={"file": ("x.pdf", b"%PDF-1.4\n", "application/pdf")},
+                           headers={"Authorization": f"Bearer {bob_tok}"}).status_code,
+            403,
+        )
+
+        # When private admin_password is set, demo-password fails and mutations stay disabled in readonly
+        priv_client = TestClient(create_app(
+            self.settings, offline=True,
+            public_demo_readonly=True,
+            admin_password="private-admin-secret-99",
+        ))
+        self.assertEqual(
+            priv_client.post("/auth/login", json={"username": "carol", "password": PASSWORD}).status_code,
+            401,
+        )
+        carol_tok = priv_client.post(
+            "/auth/login",
+            json={"username": "carol", "password": "private-admin-secret-99"},
+        ).json()["access_token"]
+        self.assertEqual(
+            priv_client.post("/admin/reindex", headers={"Authorization": f"Bearer {carol_tok}"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            priv_client.delete("/admin/documents/APEX_HEALTH_V1",
+                               headers={"Authorization": f"Bearer {carol_tok}"}).status_code,
+            403,
         )
 
 
