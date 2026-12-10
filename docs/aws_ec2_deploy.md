@@ -44,16 +44,16 @@ What [`deploy/ec2_setup.sh`](../deploy/ec2_setup.sh) does automatically:
 2. Installs Docker Engine and Docker Compose.
 3. Sets `chown -R 10001:10001 data/raw data/uploads data/vectorstore eval/results` so the non-root `api` container (`appuser`) can save manifests/files on Linux without blocking future `git pull`s.
 4. Creates `.env` with:
-   - a random `AUTH_SECRET_KEY` and private random `ADMIN_PASSWORD` (replacing `demo-password` for `carol`)
-   - `PUBLIC_DEMO_READONLY=1` (read-only public demo: disables admin mutations and public PDF uploads)
+   - a random `AUTH_SECRET_KEY`
+   - `PUBLIC_DEMO_READONLY=0` (all 3 demo accounts `alice`, `bob`, `carol` enabled; set `PUBLIC_DEMO_READONLY=1` and a private `ADMIN_PASSWORD` before leaving any demo public long-term)
    - `RAG_STAGE=stage4_rerank` (best measured stage: 93.3% main / 91.3% blind accuracy, 0.913 MRR)
    - `API_PORT=8001` bound to `127.0.0.1` only (avoids clashing with port `8000`)
 5. Runs `docker compose up -d --build`.
 6. Generates the 5 demo PDFs and indexes them into Qdrant.
 
-Open **`http://<EC2_PUBLIC_IP>:8501`** in your browser and sign in as **`alice`** (`policyholder`) or **`bob`** (`agent`) with password `demo-password` to verify RBAC and citations.
+Open **`http://<EC2_PUBLIC_IP>:8501`** in your browser and sign in as **`alice`** (`policyholder`), **`bob`** (`agent`), or **`carol`** (`admin`).
 
-*(If you run a private instance where you want uploads and admin controls enabled, edit `.env` to set `PUBLIC_DEMO_READONLY=0`, use your private `ADMIN_PASSWORD`, and restart `api` and `ui`.)*
+*(For a locked-down public demo, set `PUBLIC_DEMO_READONLY=1` and a strong private `ADMIN_PASSWORD` in `.env`, then run `sudo docker compose up -d api ui`.)*
 
 ---
 

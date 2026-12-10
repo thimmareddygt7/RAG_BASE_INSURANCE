@@ -95,16 +95,16 @@ python scripts/audit_sample.py create --stage stage4_rerank    # then fill in th
 Read the "Run integrity" table in `eval/results/REPORT.md` before trusting any number. A harder companion benchmark is `data/gold/gold_questions_blind.csv` (run it with `--gold data/gold/gold_questions_blind.csv --tag blind`).
 Without Docker: `pip install -r requirements-dev.txt`, then `make test`, `make lint`, `make validate-gold`.
 
-## Live Deployment & Two Access Modes
+## Live Deployment (AWS EC2)
 
-| Mode | URL | Users Available | Capabilities |
-|---|---|---|---|
-| **Public Demo (AWS EC2, Read-Only)** | `http://13.239.137.215:8501` | `alice` (`policyholder`), `bob` (`agent`) | Q&A + RBAC + citations (`PUBLIC_DEMO_READONLY=1`; uploads & admin mutations disabled) |
-| **Local Full Mode (`docker compose up`)** | `http://localhost:8501` | `alice`, `bob`, **`carol` (`admin`)** | Full Q&A, **PDF Upload** (`bob`/`carol`), and **Admin Panel** (reindex & delete) |
-
+- **Streamlit UI:** `http://13.239.137.215:8501` *(live interactive demo over plain HTTP on a bare IP while the EC2 instance is running — attach a domain + HTTPS via Nginx/Certbot before real use; FastAPI stays internal on `127.0.0.1` so it does not clash with port `8000`)*
+- **Local URL:** `http://localhost:8501` *(when running `docker compose up` locally)*
 - **Deployed stage:** `stage4_rerank` (hybrid dense + BM25 search with RRF and cross-encoder reranking — highest measured accuracy on both main and blind benchmarks)
-- **Public AWS caveat:** `http://13.239.137.215:8501` runs over plain HTTP on a bare IP while the EC2 instance is running — attach a domain + HTTPS via Nginx/Certbot before real use; FastAPI stays internal on `127.0.0.1` so it does not clash with port `8000`.
-- **Public demo password:** `demo-password` for `alice` and `bob` only. Admin login `carol` uses a private `ADMIN_PASSWORD` in `.env` on EC2, while all 3 users (`alice`, `bob`, `carol`) work in one click locally at `http://localhost:8501`.
+- **Demo accounts (`alice`, `bob`, `carol`):**
+  - `alice` (`policyholder`) — customer Q&A only; blocked from `AGENT_GUIDE_FAKE` and blocked from uploading (`403`)
+  - `bob` (`agent`) — customer docs + `AGENT_GUIDE_FAKE` + group-scoped unverified PDF upload (`POST /upload`)
+  - `carol` (`admin`) — full access + **🛠️ Admin Panel** (incremental reindex & document deletion)
+- **Lockdown options for public hosting:** Set `PUBLIC_DEMO_READONLY=1` and a private `ADMIN_PASSWORD` in `.env` (see [`.env.example`](.env.example)) to hide admin/upload controls and enforce read-only mode on public URLs.
 
 ### Deploy your own copy on AWS EC2
 

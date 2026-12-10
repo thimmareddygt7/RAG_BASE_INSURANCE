@@ -44,20 +44,18 @@ echo "==> [3/6] Fixing bind-mount permissions for container UID 10001 (appuser).
 mkdir -p data/raw data/uploads data/vectorstore eval/results
 sudo chown -R 10001:10001 data/raw data/uploads data/vectorstore eval/results
 
-echo "==> [4/6] Preparing .env (stage4_rerank, read-only public demo, private admin password)..."
+echo "==> [4/6] Preparing .env (stage4_rerank, demo accounts, localhost-only API port)..."
 if [ ! -f .env ]; then
     cp .env.example .env
     SECRET="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9_-' | head -c 64)"
-    ADMIN_PW="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9_-' | head -c 24)"
     sed -i "s|^AUTH_SECRET_KEY=.*|AUTH_SECRET_KEY=${SECRET}|" .env
-    sed -i "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${ADMIN_PW}|" .env
-    sed -i "s|^PUBLIC_DEMO_READONLY=.*|PUBLIC_DEMO_READONLY=1|" .env
+    sed -i "s|^PUBLIC_DEMO_READONLY=.*|PUBLIC_DEMO_READONLY=0|" .env
     sed -i "s|^RAG_STAGE=.*|RAG_STAGE=stage4_rerank|" .env
     sed -i "s|^API_PORT=.*|API_PORT=8001|" .env
     if [ -n "${GROQ_API_KEY:-}" ]; then
         sed -i "s|^GROQ_API_KEY=.*|GROQ_API_KEY=${GROQ_API_KEY}|" .env
     fi
-    echo "Created .env with stage4_rerank, PUBLIC_DEMO_READONLY=1, private ADMIN_PASSWORD, and API_PORT=8001."
+    echo "Created .env with stage4_rerank and API_PORT=8001 (set PUBLIC_DEMO_READONLY=1 and ADMIN_PASSWORD to lock down public demos)."
 fi
 
 echo "==> [5/6] Building and starting Qdrant, FastAPI, and Streamlit..."
