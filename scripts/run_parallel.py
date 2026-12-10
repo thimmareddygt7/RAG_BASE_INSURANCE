@@ -166,7 +166,7 @@ if __name__ == "__main__":
         pre_env.setdefault("TESSDATA_PREFIX", str(ROOT / "tesseract_bin" / "tessdata"))
     pre_env["GROQ_API_KEY"] = KEYS[0]  # any valid key will do
 
-    for gold_csv, extra_args in [
+    for _gold_csv, extra_args in [
         (None, []),
         (BLIND_CSV, ["--gold", BLIND_CSV]),
     ]:

@@ -42,7 +42,7 @@ bash deploy/ec2_setup.sh
 What [`deploy/ec2_setup.sh`](../deploy/ec2_setup.sh) does automatically:
 1. Creates a 4 GB swapfile so builds and model loads never hit Out-Of-Memory.
 2. Installs Docker Engine and Docker Compose.
-3. Sets `chown -R 10001:10001 data eval` so the non-root `api` container (`appuser`) can save manifests/files on Linux.
+3. Sets `chown -R 10001:10001 data/raw data/uploads data/vectorstore eval/results` so the non-root `api` container (`appuser`) can save manifests/files on Linux without blocking future `git pull`s.
 4. Creates `.env` with:
    - a random `AUTH_SECRET_KEY` and private random `ADMIN_PASSWORD` (replacing `demo-password` for `carol`)
    - `PUBLIC_DEMO_READONLY=1` (read-only public demo: disables admin mutations and public PDF uploads)
@@ -87,6 +87,6 @@ sudo certbot --nginx -d example.com
 - **Update to latest code:**
   ```bash
   git pull origin main
-  sudo chown -R 10001:10001 data eval
+  sudo chown -R 10001:10001 data/raw data/uploads data/vectorstore eval/results
   sudo docker compose up -d --build
   ```

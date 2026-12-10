@@ -41,8 +41,8 @@ else
 fi
 
 echo "==> [3/6] Fixing bind-mount permissions for container UID 10001 (appuser)..."
-mkdir -p data/raw data/uploads data/vectorstore eval
-sudo chown -R 10001:10001 data eval
+mkdir -p data/raw data/uploads data/vectorstore eval/results
+sudo chown -R 10001:10001 data/raw data/uploads data/vectorstore eval/results
 
 echo "==> [4/6] Preparing .env (stage4_rerank, read-only public demo, private admin password)..."
 if [ ! -f .env ]; then

@@ -1,5 +1,6 @@
 # Health Insurance Policy RAG
 
+[![CI](https://github.com/thimmareddygt7/RAG_BASE_INSURANCE/actions/workflows/ci.yml/badge.svg)](https://github.com/thimmareddygt7/RAG_BASE_INSURANCE/actions/workflows/ci.yml)
 ![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)
 ![Qdrant](https://img.shields.io/badge/Qdrant-hybrid%20dense%20%2B%20BM25-dc244c.svg)
@@ -76,7 +77,7 @@ Select `RAG_STAGE=stage4_rerank` (best measured accuracy on both benchmarks; dep
 | Reranker | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | Parsing | PyMuPDF (text, tables, page rendering), Tesseract OCR |
 | UI | Streamlit |
-| Tooling | Docker Compose, pytest, ruff, pre-commit with gitleaks |
+| Tooling | Docker Compose, pytest, ruff, GitHub Actions, pre-commit with gitleaks |
 
 ## Quickstart (real models)
 
